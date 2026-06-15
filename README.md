@@ -52,6 +52,38 @@ val intent = Intent("com.example.adbbridge.action.RUN").apply {
 context.sendBroadcast(intent)
 ```
 
-The service runs the command as root through the local adbd and writes the output to logcat. A returned result channel is not implemented yet.
+The service runs the command as root through the local adbd and writes the output to logcat. The broadcast is fire-and-forget unless the caller also passes a result callback.
+
+### Receiving the command result
+
+Put a `ResultReceiver` in the `callback` extra and the service reports the finished command through it:
+
+```kotlin
+val callback = object : ResultReceiver(Handler(Looper.getMainLooper())) {
+    override fun onReceiveResult(resultCode: Int, resultData: Bundle) {
+        val stdout = resultData.getString("output")
+        val stderr = resultData.getString("error")
+        // resultCode is the command's exit code
+    }
+}
+val intent = Intent("com.example.adbbridge.action.RUN").apply {
+    setPackage("com.example.adbbridge")
+    putExtra("cmd", "id")
+    putExtra("callback", callback)
+}
+context.sendBroadcast(intent)
+```
+
+`onReceiveResult` is called at most once on the handler the receiver was built with:
+
+- **`resultCode`** — the command's exit code. `-1` means the bridge could not complete the command (e.g. adbd unreachable or root elevation failure) and the command may or may not have run; real exit codes are 0–255 so the two cannot collide.
+- **`output`** — the command's stdout.
+- **`error`** — the command's stderr. On a `-1` failure it carries the error message instead.
+
+Delivery caveats:
+
+- A RUN broadcast without a command is ignored and never calls back — a caller that needs a reply should also arm a timeout.
+- The result travels in one binder transaction. A command whose output approaches the ~1 MB binder limit loses its callback silently (the output still lands in logcat).
+- `adb shell am broadcast` cannot attach a `ResultReceiver` — exercising the callback needs an actual caller app.
 
 > **Local testing caveat.** `adb shell am broadcast …action.RUN --es cmd "…"` runs as `uid 0`, which is granted every permission — so it exercises the receiver wiring and command execution but does **not** prove the signature gate. Confirming that a differently-signed app is rejected requires a second app signed with another key.

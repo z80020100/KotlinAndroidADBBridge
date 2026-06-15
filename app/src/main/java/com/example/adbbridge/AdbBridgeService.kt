@@ -7,7 +7,10 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.ResultReceiver
 import androidx.core.app.NotificationCompat
+import androidx.core.content.IntentCompat
+import androidx.core.os.bundleOf
 import dadb.AdbKeyPair
 import dadb.Dadb
 import java.io.File
@@ -21,6 +24,9 @@ import kotlinx.coroutines.launch
 /** Intent extra carrying the shell command for the service to run as root. */
 const val EXTRA_CMD = "cmd"
 
+/** Intent extra carrying an optional [ResultReceiver] the service reports the command result to. */
+const val EXTRA_CALLBACK = "callback"
+
 class AdbBridgeService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val keyPair by lazy { loadKeyPair() }
@@ -33,7 +39,11 @@ class AdbBridgeService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startAsForegroundService()
         Logger.i(TAG, "service alive")
-        intent?.getStringExtra(EXTRA_CMD)?.let { runCommand(it) }
+        intent?.let { runIntent ->
+            val cmd = runIntent.getStringExtra(EXTRA_CMD) ?: return@let
+            val callback = IntentCompat.getParcelableExtra(runIntent, EXTRA_CALLBACK, ResultReceiver::class.java)
+            runCommand(cmd, callback)
+        }
         return START_STICKY
     }
 
@@ -44,18 +54,24 @@ class AdbBridgeService : Service() {
         super.onDestroy()
     }
 
-    private fun runCommand(cmd: String) {
+    private fun runCommand(cmd: String, callback: ResultReceiver?) {
         scope.launch {
             Logger.i(TAG, "running command: $cmd")
             try {
-                connectRoot().use { dadb ->
-                    Logger.command(TAG, cmd, dadb.shell(cmd))
+                val response = connectRoot().use { dadb ->
+                    dadb.shell(cmd).also { Logger.command(TAG, cmd, it) }
                 }
+                callback?.sendResult(response.exitCode, response.output, response.errorOutput)
             } catch (e: Exception) {
                 Logger.e(TAG, "command execution failed: $cmd", e)
+                callback?.sendResult(RESULT_CODE_FAILURE, "", e.message ?: e.toString())
             }
         }
     }
+
+    /** Reports a finished command to the caller: exit code as the result code, output and error in the bundle. */
+    private fun ResultReceiver.sendResult(exitCode: Int, output: String, error: String) =
+        send(exitCode, bundleOf(RESULT_OUTPUT to output, RESULT_ERROR to error))
 
     /** Connects to the local adbd and elevates it to root if needed. Caller must close. */
     private suspend fun connectRoot(): Dadb {
@@ -126,5 +142,10 @@ class AdbBridgeService : Service() {
         const val ADBD_PORT = 5555
         const val ROOT_CONNECT_ATTEMPTS = 10
         const val ROOT_CONNECT_DELAY_MS = 500L
+
+        // Result reported to EXTRA_CALLBACK: exit code as the result code, output and error in the bundle.
+        const val RESULT_OUTPUT = "output"
+        const val RESULT_ERROR = "error"
+        const val RESULT_CODE_FAILURE = -1
     }
 }
