@@ -87,3 +87,23 @@ Delivery caveats:
 - `adb shell am broadcast` cannot attach a `ResultReceiver` — exercising the callback needs an actual caller app.
 
 > **Local testing caveat.** `adb shell am broadcast …action.RUN --es cmd "…"` runs as `uid 0`, which is granted every permission — so it exercises the receiver wiring and command execution but does **not** prove the signature gate. Confirming that a differently-signed app is rejected requires a second app signed with another key.
+
+## Signing
+
+Both build types are signed from credentials that never enter version control. Each value is read from an environment variable first and falls back to a gitignored `keystore.properties` at the repo root. `keystore.defaults.properties` is the committed template listing every key:
+
+```properties
+DEBUG_STORE_FILE=app/debug.keystore
+DEBUG_STORE_PASSWORD=…
+DEBUG_KEY_ALIAS=…
+DEBUG_KEY_PASSWORD=…
+RELEASE_STORE_FILE=app/release.keystore
+RELEASE_STORE_PASSWORD=…
+RELEASE_KEY_ALIAS=…
+RELEASE_KEY_PASSWORD=…
+```
+
+Copy it to `keystore.properties` and fill in the values or export the matching variables (the variable wins). The keystores themselves (`*.keystore` and `*.jks`) are gitignored too.
+
+- **Debug** shares its key with the trusted caller app so the caller can hold the signature-level `RUN_COMMAND` permission and drive the bridge during development.
+- **Release** is left unsigned when its credentials are absent rather than falling back to the debug key so an unconfigured machine can never ship a debug-signed release.
